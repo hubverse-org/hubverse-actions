@@ -8,15 +8,22 @@ spec:
     output_type_id_datatype:
       type: string
       default: from_config
+      options:
+        - from_config
+        - auto
+        - character
+        - double
+        - integer
+        - logical
+        - Date
       description: Data type to coerce output_type_id to (from_config, auto, character, double, integer, logical, Date).
     date_col:
       type: string
       default: ""
       description: Name of the column holding observation dates when not a task ID (ignored if target-data.json is configured).
     allow_extra_dates:
-      type: string
-      default: "false"
-      options: ["true", "false"]
+      type: boolean
+      default: false
       description: Allow time-series date values that are not in tasks.json.
     round_id:
       type: string
@@ -36,20 +43,17 @@ spec:
         - error
       description: How to treat modification/deletion of previously submitted target data files.
     allow_target_type_deletion:
-      type: string
-      default: "false"
-      options: ["true", "false"]
+      type: boolean
+      default: false
       description: Allow a merge request to delete every file of a target type.
     # check_for_errors() passthrough
     verbose:
-      type: string
-      default: "true"
-      options: ["true", "false"]
+      type: boolean
+      default: true
       description: Print the result of every check before the summary.
     show_warnings:
-      type: string
-      default: "false"
-      options: ["true", "false"]
+      type: boolean
+      default: false
       description: Print check-level warnings inline with their checks.
     # commenting
     comment:
@@ -92,6 +96,8 @@ spec:
 validate-target-data:
   stage: "$[[ inputs.stage ]]"
   image: "$[[ inputs.image ]]"
+  interruptible: true
+  resource_group: "$[[ inputs.comment_header ]]-$CI_COMMIT_SHA"
   variables:
     R_LIBS: "$CI_PROJECT_DIR/.r-lib"
     HUB_PATH: "$[[ inputs.hub_path ]]"

@@ -50,6 +50,8 @@ spec:
 validate-config:
   stage: "$[[ inputs.stage ]]"
   image: "$[[ inputs.image ]]"
+  interruptible: true
+  resource_group: "$[[ inputs.comment_header ]]-$CI_COMMIT_SHA"
   variables:
     R_LIBS: "$CI_PROJECT_DIR/.r-lib"
     HUB_PATH: "$[[ inputs.hub_path ]]"

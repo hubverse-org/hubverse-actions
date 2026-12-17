@@ -12,15 +12,22 @@ spec:
     output_type_id_datatype:
       type: string
       default: from_config
+      options:
+        - from_config
+        - auto
+        - character
+        - double
+        - integer
+        - logical
+        - Date
       description: Data type to coerce output_type_id to (from_config, auto, character, double, integer, logical, Date).
     validations_cfg_path:
       type: string
       default: ""
       description: Path to a custom validations config file (empty uses hub-config/validations.yml).
     skip_submit_window_check:
-      type: string
-      default: "false"
-      options: ["true", "false"]
+      type: boolean
+      default: false
       description: Skip the submission window check.
     file_modification_check:
       type: string
@@ -33,9 +40,8 @@ spec:
         - none
       description: How to treat modification/deletion of previously submitted files.
     allow_submit_window_mods:
-      type: string
-      default: "true"
-      options: ["true", "false"]
+      type: boolean
+      default: true
       description: Allow modification/deletion of model-output files within their submission window.
     submit_window_ref_date_from:
       type: string
@@ -50,14 +56,12 @@ spec:
       description: Comma-separated task IDs derived from other task IDs (empty for none).
     # check_for_errors() passthrough
     verbose:
-      type: string
-      default: "true"
-      options: ["true", "false"]
+      type: boolean
+      default: true
       description: Print the result of every check before the summary.
     show_warnings:
-      type: string
-      default: "false"
-      options: ["true", "false"]
+      type: boolean
+      default: false
       description: Print check-level warnings inline with their checks.
     # commenting
     comment:
@@ -100,6 +104,8 @@ spec:
 validate-submission:
   stage: "$[[ inputs.stage ]]"
   image: "$[[ inputs.image ]]"
+  interruptible: true
+  resource_group: "$[[ inputs.comment_header ]]-$CI_COMMIT_SHA"
   variables:
     R_LIBS: "$CI_PROJECT_DIR/.r-lib"
     HUB_PATH: "$[[ inputs.hub_path ]]"

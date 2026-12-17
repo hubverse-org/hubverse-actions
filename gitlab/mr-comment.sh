@@ -58,13 +58,14 @@ PAYLOAD="$(
 )"
 
 gl_api() {
-  curl --fail-with-body -sS -H "PRIVATE-TOKEN: ${GITLAB_MR_COMMENT_TOKEN}" "$@"
+  curl --fail-with-body -sS --connect-timeout 10 --max-time 30 \
+    -H "PRIVATE-TOKEN: ${GITLAB_MR_COMMENT_TOKEN}" "$@"
 }
 
 # Identify the token's own user ID so we only ever edit comments authored by
 # this token (prevents submitters from planting a marker to hijack edits).
 TOKEN_USER_ID="$(
-  gl_api "${CI_API_V4_URL}/user" \
+  gl_api --retry 2 "${CI_API_V4_URL}/user" \
     | jq -r '.id // empty' 2>/dev/null || true
 )"
 
@@ -75,7 +76,7 @@ EXISTING_NOTE_ID=""
 if [ -n "${TOKEN_USER_ID}" ]; then
   PAGE=1
   while true; do
-    PAGE_JSON="$(gl_api "${NOTES_URL}?per_page=100&page=${PAGE}")"
+    PAGE_JSON="$(gl_api --retry 2 "${NOTES_URL}?per_page=100&sort=desc&page=${PAGE}")"
 
     EXISTING_NOTE_ID="$(
       printf '%s' "${PAGE_JSON}" \
