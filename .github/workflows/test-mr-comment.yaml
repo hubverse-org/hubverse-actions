@@ -20,8 +20,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Check scripts with shellcheck
-        run: shellcheck gitlab/mr-comment.sh gitlab/tests/test-mr-comment.sh
+      - name: Check mr-comment.sh with shellcheck
+        run: shellcheck gitlab/mr-comment.sh
 
       - name: Run mr-comment tests against stubbed GitLab API
-        run: bash gitlab/tests/test-mr-comment.sh
+        run: python3 -m unittest discover -s gitlab/tests -v
