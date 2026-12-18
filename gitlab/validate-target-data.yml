@@ -1,0 +1,180 @@
+spec:
+  inputs:
+    # validate_target_pr() passthrough
+    hub_path:
+      type: string
+      default: "."
+      description: Path to the hub, relative to the checkout root.
+    output_type_id_datatype:
+      type: string
+      default: from_config
+      options:
+        - from_config
+        - auto
+        - character
+        - double
+        - integer
+        - logical
+        - Date
+      description: Data type to coerce output_type_id to (from_config, auto, character, double, integer, logical, Date).
+    date_col:
+      type: string
+      default: ""
+      description: Name of the column holding observation dates when not a task ID (ignored if target-data.json is configured).
+    allow_extra_dates:
+      type: boolean
+      default: false
+      description: Allow time-series date values that are not in tasks.json.
+    round_id:
+      type: string
+      default: default
+      description: Round ID naming the block of custom validation checks to run.
+    validations_cfg_path:
+      type: string
+      default: ""
+      description: Path to a custom validations config file (empty uses hub-config/validations.yml).
+    file_modification_check:
+      type: string
+      default: none
+      options:
+        - none
+        - message
+        - failure
+        - error
+      description: How to treat modification/deletion of previously submitted target data files.
+    allow_target_type_deletion:
+      type: boolean
+      default: false
+      description: Allow a merge request to delete every file of a target type.
+    # check_for_errors() passthrough
+    verbose:
+      type: boolean
+      default: true
+      description: Print the result of every check before the summary.
+    show_warnings:
+      type: boolean
+      default: false
+      description: Print check-level warnings inline with their checks.
+    # commenting
+    comment:
+      type: boolean
+      default: true
+      description: Post the result as a merge request comment.
+    comment_header:
+      type: string
+      default: target-data-validation
+      description: Key identifying the comment so re-running a commit edits it in place.
+    # environment / setup
+    stage:
+      type: string
+      default: test
+      description: Pipeline stage to run the job in. The hub's stages list must include it (GitLab's defaults are build, test and deploy).
+    image:
+      type: string
+      default: rocker/r-ver:4.6.2
+      description: Container image to run in. Needs R and, unless R packages are preinstalled, apt-get and access to a package repository. The package cache is keyed on this name, so use a fixed version tag rather than a moving one such as rocker/r-ver:4 or latest.
+    extra_packages:
+      type: array
+      default: []
+      description: Additional R packages to install, as a list of pak specs (e.g., for custom validations.yml checks).
+    extra_repositories:
+      type: array
+      default: ["https://hubverse-org.r-universe.dev"]
+      description: Extra R package repositories, as a list (e.g., internal CRAN mirror or r-universe).
+    # GitLab hubverse-actions settings
+    actions_repo:
+      type: string
+      default: https://github.com/hubverse-org/hubverse-actions.git
+      description: Git URL of hubverse-actions, or path (e.g. hubverse/hubverse-actions) of a mirror on this GitLab instance fetched with CI_JOB_TOKEN.
+    actions_ref:
+      type: string
+      default: v2
+      description: Tag, branch or full commit SHA of hubverse-actions to run.
+
+---
+
+validate-target-data:
+  stage: "$[[ inputs.stage ]]"
+  image: "$[[ inputs.image ]]"
+  interruptible: true
+  resource_group: "$[[ inputs.comment_header ]]-$CI_COMMIT_SHA"
+  variables:
+    R_LIBS: "$CI_PROJECT_DIR/.r-lib"
+    HUB_PATH: "$[[ inputs.hub_path ]]"
+    OUTPUT_TYPE_ID_DATATYPE: "$[[ inputs.output_type_id_datatype ]]"
+    DATE_COL: "$[[ inputs.date_col ]]"
+    ALLOW_EXTRA_DATES: "$[[ inputs.allow_extra_dates ]]"
+    ROUND_ID: "$[[ inputs.round_id ]]"
+    VALIDATIONS_CFG_PATH: "$[[ inputs.validations_cfg_path ]]"
+    FILE_MODIFICATION_CHECK: "$[[ inputs.file_modification_check ]]"
+    ALLOW_TARGET_TYPE_DELETION: "$[[ inputs.allow_target_type_deletion ]]"
+    VERBOSE: "$[[ inputs.verbose ]]"
+    SHOW_WARNINGS: "$[[ inputs.show_warnings ]]"
+    COMMENT: "$[[ inputs.comment ]]"
+    COMMENT_HEADER: "$[[ inputs.comment_header ]]"
+    ACTIONS_REPO: "$[[ inputs.actions_repo ]]"
+    ACTIONS_REF: "$[[ inputs.actions_ref ]]"
+    ACTIONS_DIR: "$CI_PROJECT_DIR/.hubverse-actions"
+    SUMMARY_PATH: "$CI_PROJECT_DIR/validation-summary.md"
+  cache:
+    # Keyed on the image, so a new image starts a fresh library rather than
+    # reusing packages built for another R version or OS. GitLab forbids / in a
+    # key, and split() turns the image name into an array whose string form has
+    # none (requires GitLab 19.2).
+    key: "hubverse-validate-target-data-$[[ inputs.image | split('/') ]]"
+    paths:
+      - .r-lib/
+    when: always
+  rules:
+    # Merge requests into the default branch, as the GitHub workflows run on
+    # pull requests into main. Unlike them, a merge request that changes only
+    # READMEs still runs, because rules:changes has no negated patterns;
+    # hubValidations ignores README files, so such a run passes.
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CI_DEFAULT_BRANCH'
+      changes:
+        - target-data/time-series.*
+        - target-data/time-series/**/*
+        - target-data/oracle-output.*
+        - target-data/oracle-output/**/*
+  before_script:
+    # Ensure git is available (base rocker/r-ver images omit it)
+    - command -v git >/dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates; }
+    # Shallow-fetch hubverse-actions (accepts a Git URL or a same-instance GitLab project path)
+    - |
+      case "$ACTIONS_REPO" in
+        *://* | git@*) repo="$ACTIONS_REPO" ;;
+        *) repo="${CI_SERVER_PROTOCOL}://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_FQDN}/${ACTIONS_REPO%.git}.git" ;;
+      esac
+      git init -q "$ACTIONS_DIR"
+      git -C "$ACTIONS_DIR" fetch -q --depth 1 "$repo" "$ACTIONS_REF"
+      git -C "$ACTIONS_DIR" checkout -q FETCH_HEAD
+    # Install system tools and R dependencies into $R_LIBS. The array inputs are
+    # passed here rather than in variables:, which takes only strings; inside a
+    # script line GitLab writes each out as a JSON array.
+    - |
+      EXTRA_PACKAGES_JSON='$[[ inputs.extra_packages ]]' \
+      EXTRA_REPOSITORIES_JSON='$[[ inputs.extra_repositories ]]' \
+        bash "$ACTIONS_DIR/gitlab/setup.sh" any::hubValidations any::sessioninfo
+  script:
+    - Rscript "$ACTIONS_DIR/validate-target-data/validate.R"
+  after_script:
+    - |
+      if [ ! -s "$SUMMARY_PATH" ]; then
+        cat > "$SUMMARY_PATH" <<'EOF'
+      ## Target data validation
+
+      :x: **Validation did not complete.** The workflow failed before it could check this merge request's target data, which usually points at the hub's CI rather than the data itself. The workflow log has the detail.
+      EOF
+      fi
+    - |
+      if [ "$COMMENT" = "true" ]; then
+        # Key the comment on the pushed commit (matching GitHub's head.sha).
+        # If the project enables merged results pipelines, CI_COMMIT_SHA is a
+        # temporary merge commit, so prefer CI_MERGE_REQUEST_SOURCE_BRANCH_SHA.
+        bash "$ACTIONS_DIR/gitlab/mr-comment.sh" "$SUMMARY_PATH" "$COMMENT_HEADER" "${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}"
+      fi
+  artifacts:
+    when: always
+    expire_in: 7 days
+    paths:
+      - validation-summary.md

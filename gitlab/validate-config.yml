@@ -1,0 +1,122 @@
+spec:
+  inputs:
+    # validate_hub_config() passthrough
+    hub_path:
+      type: string
+      default: "."
+      description: Path to the hub, relative to the checkout root.
+    schema_version:
+      type: string
+      default: from_config
+      description: Version of the hubverse schema to validate against (e.g. v2.0.0), or from_config.
+    schema_branch:
+      type: string
+      default: main
+      description: Branch of the hubverse-schemas repository to read the schema from.
+    # commenting
+    comment:
+      type: boolean
+      default: true
+      description: Post the result as a merge request comment.
+    comment_header:
+      type: string
+      default: config-validation
+      description: Key identifying the comment so re-running a commit edits it in place.
+    # environment / setup
+    stage:
+      type: string
+      default: test
+      description: Pipeline stage to run the job in. The hub's stages list must include it (GitLab's defaults are build, test and deploy).
+    image:
+      type: string
+      default: rocker/r-ver:4.6.2
+      description: Container image to run in. Needs R and, unless R packages are preinstalled, apt-get and access to a package repository. The package cache is keyed on this name, so use a fixed version tag rather than a moving one such as rocker/r-ver:4 or latest.
+    extra_repositories:
+      type: array
+      default: ["https://hubverse-org.r-universe.dev"]
+      description: Extra R package repositories, as a list (e.g., internal CRAN mirror or r-universe).
+    # GitLab hubverse-actions settings
+    actions_repo:
+      type: string
+      default: https://github.com/hubverse-org/hubverse-actions.git
+      description: Git URL of hubverse-actions, or path (e.g. hubverse/hubverse-actions) of a mirror on this GitLab instance fetched with CI_JOB_TOKEN.
+    actions_ref:
+      type: string
+      default: v2
+      description: Tag, branch or full commit SHA of hubverse-actions to run.
+
+---
+
+validate-config:
+  stage: "$[[ inputs.stage ]]"
+  image: "$[[ inputs.image ]]"
+  interruptible: true
+  resource_group: "$[[ inputs.comment_header ]]-$CI_COMMIT_SHA"
+  variables:
+    R_LIBS: "$CI_PROJECT_DIR/.r-lib"
+    HUB_PATH: "$[[ inputs.hub_path ]]"
+    SCHEMA_VERSION: "$[[ inputs.schema_version ]]"
+    SCHEMA_BRANCH: "$[[ inputs.schema_branch ]]"
+    COMMENT: "$[[ inputs.comment ]]"
+    COMMENT_HEADER: "$[[ inputs.comment_header ]]"
+    ACTIONS_REPO: "$[[ inputs.actions_repo ]]"
+    ACTIONS_REF: "$[[ inputs.actions_ref ]]"
+    ACTIONS_DIR: "$CI_PROJECT_DIR/.hubverse-actions"
+    SUMMARY_PATH: "$CI_PROJECT_DIR/validation-summary.md"
+  cache:
+    # Keyed on the image, so a new image starts a fresh library rather than
+    # reusing packages built for another R version or OS. GitLab forbids / in a
+    # key, and split() turns the image name into an array whose string form has
+    # none (requires GitLab 19.2).
+    key: "hubverse-validate-config-$[[ inputs.image | split('/') ]]"
+    paths:
+      - .r-lib/
+    when: always
+  rules:
+    # Merge requests into the default branch, as the GitHub workflows run on
+    # pull requests into main. Unlike them, a merge request that changes only
+    # READMEs still runs, because rules:changes has no negated patterns; it
+    # validates the unchanged config again.
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CI_DEFAULT_BRANCH'
+      changes:
+        - hub-config/**/*
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+  before_script:
+    # Ensure git is available (base rocker/r-ver images omit it)
+    - command -v git >/dev/null || { apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates; }
+    # Shallow-fetch hubverse-actions (accepts a Git URL or a same-instance GitLab project path)
+    - |
+      case "$ACTIONS_REPO" in
+        *://* | git@*) repo="$ACTIONS_REPO" ;;
+        *) repo="${CI_SERVER_PROTOCOL}://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_FQDN}/${ACTIONS_REPO%.git}.git" ;;
+      esac
+      git init -q "$ACTIONS_DIR"
+      git -C "$ACTIONS_DIR" fetch -q --depth 1 "$repo" "$ACTIONS_REF"
+      git -C "$ACTIONS_DIR" checkout -q FETCH_HEAD
+    # Install system tools and R dependencies into $R_LIBS. The array input is
+    # passed here rather than in variables:, which takes only strings; inside a
+    # script line GitLab writes it out as a JSON array.
+    - EXTRA_REPOSITORIES_JSON='$[[ inputs.extra_repositories ]]' bash "$ACTIONS_DIR/gitlab/setup.sh" any::hubAdmin any::sessioninfo
+  script:
+    - Rscript "$ACTIONS_DIR/validate-config/validate.R"
+  after_script:
+    - |
+      if [ ! -s "$SUMMARY_PATH" ]; then
+        cat > "$SUMMARY_PATH" <<'EOF'
+      ## Hub config validation
+
+      :x: **Config validation did not complete.** The workflow failed before it could check this hub's config files, which usually points at the hub's CI rather than the config. The workflow log has the detail.
+      EOF
+      fi
+    - |
+      if [ "$COMMENT" = "true" ]; then
+        # Key the comment on the pushed commit (matching GitHub's head.sha).
+        # If the project enables merged results pipelines, CI_COMMIT_SHA is a
+        # temporary merge commit, so prefer CI_MERGE_REQUEST_SOURCE_BRANCH_SHA.
+        bash "$ACTIONS_DIR/gitlab/mr-comment.sh" "$SUMMARY_PATH" "$COMMENT_HEADER" "${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}"
+      fi
+  artifacts:
+    when: always
+    expire_in: 7 days
+    paths:
+      - validation-summary.md

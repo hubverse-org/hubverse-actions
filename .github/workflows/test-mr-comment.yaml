@@ -1,0 +1,27 @@
+name: Test GitLab mr-comment script
+
+# Self-tests gitlab/mr-comment.sh against a local stub of the GitLab v4 API,
+# covering the create, edit, revision, author-check, pagination and no-token paths.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'gitlab/mr-comment.sh'
+      - 'gitlab/tests/**'
+      - '.github/workflows/test-mr-comment.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check mr-comment.sh with shellcheck
+        run: shellcheck gitlab/mr-comment.sh
+
+      - name: Run mr-comment tests against stubbed GitLab API
+        run: python3 -m unittest discover -s gitlab/tests -v
